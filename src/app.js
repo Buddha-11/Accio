@@ -8,6 +8,8 @@ import { redis } from './config/redis.js';
 import { errorHandler, notFoundHandler } from './common/errors.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { evalRoutes } from './modules/eval/eval.routes.js';
+import { paymentRoutes } from './modules/payments/payments.routes.js';
+import { orderRoutes } from './modules/orders/orders.routes.js';
 
 export function createApp() {
   const app = express();
@@ -36,10 +38,14 @@ export function createApp() {
     }
   });
 
-  // JSON parser for standard routes (payment webhook will mount express.raw before this in Phase 2)
+  // Mount payment webhook before express.json() to preserve exact raw request bytes for HMAC verification
+  app.use('/api/payments', paymentRoutes);
+
+  // JSON parser for standard routes
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/orders', orderRoutes);
   app.use('/api/eval', evalRoutes);
 
   app.use(notFoundHandler);
