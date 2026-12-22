@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "migrate": "node src/db/migrate.js",
+    "simulate": "node scripts/simulate.js",
     "test": "vitest run"
   },
   "dependencies": {
