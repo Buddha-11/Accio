@@ -1,7 +1,11 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yamljs';
 import { logger } from './config/logger.js';
 import { pool } from './config/db.js';
 import { redis } from './config/redis.js';
@@ -11,8 +15,13 @@ import { evalRoutes } from './modules/eval/eval.routes.js';
 import { paymentRoutes } from './modules/payments/payments.routes.js';
 import { orderRoutes } from './modules/orders/orders.routes.js';
 import { riderRoutes } from './modules/dispatch/riders.routes.js';
+import { realtimeRoutes } from './modules/realtime/realtime.routes.js';
+import { supportRoutes } from './modules/support/support.routes.js';
 import { registerDispatchOrderHook } from './modules/orders/orders.service.js';
 import { enqueueOrderDispatch } from './modules/dispatch/dispatch.queue.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const openApiSpec = YAML.load(path.join(__dirname, 'docs', 'openapi.yaml'));
 
 export function createApp() {
   const app = express();
@@ -41,6 +50,10 @@ export function createApp() {
     }
   });
 
+  // OpenAPI docs
+  app.get('/docs/openapi.json', (_req, res) => res.json(openApiSpec));
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
+
   // Mount payment webhook before express.json() to preserve exact raw request bytes for HMAC verification
   app.use('/api/payments', paymentRoutes);
 
@@ -50,8 +63,10 @@ export function createApp() {
   registerDispatchOrderHook(enqueueOrderDispatch);
 
   app.use('/api/auth', authRoutes);
+  app.use('/api/orders', realtimeRoutes);
   app.use('/api/orders', orderRoutes);
   app.use('/api/riders', riderRoutes);
+  app.use('/api/support', supportRoutes);
   app.use('/api/eval', evalRoutes);
 
   app.use(notFoundHandler);

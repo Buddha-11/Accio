@@ -1,0 +1,344 @@
+openapi: 3.0.3
+info:
+  title: Tomato Backend API
+  version: 1.0.0
+  description: >
+    Real-time food delivery dispatch, rider location ingestion, live SSE tracking,
+    HMAC-verified payment webhooks, and grounded AI support backend.
+servers:
+  - url: http://localhost:3000
+    description: Local development server
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+        total:
+          type: number
+        payment_status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED]
+        customer_id:
+          type: string
+          format: uuid
+        restaurant_id:
+          type: string
+          format: uuid
+        assigned_rider_id:
+          type: string
+          format: uuid
+          nullable: true
+        delivery_lat:
+          type: number
+        delivery_lng:
+          type: number
+paths:
+  /health:
+    get:
+      summary: Health check (PostgreSQL & Redis)
+      responses:
+        '200':
+          description: Healthy
+  /api/auth/register:
+    post:
+      summary: Register a user (customer, restaurant, rider, admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, role]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 6 }
+                role: { type: string, enum: [customer, restaurant, rider, admin] }
+                lat: { type: number }
+                lng: { type: number }
+                capacity: { type: integer, default: 2 }
+      responses:
+        '201':
+          description: Created user and JWT token
+  /api/auth/login:
+    post:
+      summary: Login and receive JWT token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Authenticated user and JWT token
+  /api/orders:
+    post:
+      summary: Create an order (idempotent via Idempotency-Key header)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id]
+              properties:
+                restaurant_id: { type: string, format: uuid }
+                total: { type: number }
+                items: { type: array, items: { type: object } }
+                delivery_lat: { type: number }
+                delivery_lng: { type: number }
+      responses:
+        '201':
+          description: Order created (or replayed idempotently)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '409':
+          description: Idempotency key conflict
+  /api/orders/{id}:
+    get:
+      summary: Get order details
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+  /api/orders/{id}/status:
+    post:
+      summary: Transition order status (enforces state machine & payment-first gate)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]
+      responses:
+        '200':
+          description: Updated order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '402':
+          description: Payment required before moving PLACED -> ACCEPTED
+        '409':
+          description: Illegal state transition
+  /api/orders/{id}/track:
+    get:
+      summary: Live order tracking stream (Server-Sent Events)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: token
+          in: query
+          required: false
+          description: Optional JWT for EventSource clients that cannot set Authorization headers
+          schema: { type: string }
+      responses:
+        '200':
+          description: text/event-stream emitting snapshot, status, assigned, and location events with ETA
+  /api/riders/{id}/location:
+    post:
+      summary: Ingest high-frequency rider GPS ping (100% Redis-only, 60s online TTL)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: { type: number }
+                lng: { type: number }
+                speed_kmh: { type: number }
+      responses:
+        '200':
+          description: Location recorded
+  /api/riders/{id}/offers:
+    get:
+      summary: List active pending dispatch offers for a rider
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Active offers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        offer_id: { type: string, format: uuid }
+                        order_id: { type: string, format: uuid }
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      summary: Atomically accept a pending dispatch offer (concurrency & capacity safe)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: offerId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Offer accepted and order assigned
+        '409':
+          description: Offer expired, order already assigned, or rider capacity exceeded
+  /api/payments/webhook:
+    post:
+      summary: Signed payment provider webhook (HMAC-SHA256 + replay protection + idempotent dedup)
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          description: 'Format: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>'
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: { type: string }
+                type: { type: string, enum: [payment.succeeded, payment.failed] }
+                data:
+                  type: object
+                  required: [order_id]
+                  properties:
+                    order_id: { type: string, format: uuid }
+                    amount: { type: number }
+      responses:
+        '200':
+          description: Webhook processed (or duplicate safely ignored)
+        '401':
+          description: Invalid signature or expired timestamp
+  /api/support/ask:
+    post:
+      summary: Grounded AI order support & ops delay classification
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, question]
+              properties:
+                order_id: { type: string, format: uuid }
+                question: { type: string }
+      responses:
+        '200':
+          description: Grounded answer and delay reason classification
+  /api/eval/actors:
+    post:
+      summary: Evaluation test hook to seed actors (gated by ENABLE_EVAL_HOOKS=true)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                riders: { type: integer }
+                restaurants: { type: integer }
+                customers: { type: integer }
+                near:
+                  type: object
+                  properties:
+                    lat: { type: number }
+                    lng: { type: number }
+                rider_capacity: { type: integer, default: 2 }
+      responses:
+        '201':
+          description: Seeded riders, restaurants, and customers with JWT tokens
