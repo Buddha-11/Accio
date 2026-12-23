@@ -40,9 +40,9 @@ export async function evaluateSurge({ lat, lng, radiusKm = 5, bypassCache = fals
      JOIN restaurants r ON r.id = o.restaurant_id
      WHERE o.status = 'READY'
        AND o.assigned_rider_id IS NULL
-       AND r.lat BETWEEN $1 - $3 AND $1 + $3
-       AND r.lng BETWEEN $2 - $3 AND $2 + $3`,
-    [lat, lng, CELL_STEP_DEG]
+       AND r.lat BETWEEN $1 AND $2
+       AND r.lng BETWEEN $3 AND $4`,
+    [lat - CELL_STEP_DEG, lat + CELL_STEP_DEG, lng - CELL_STEP_DEG, lng + CELL_STEP_DEG]
   );
   const demandReadyOrders = demandRes.rows[0]?.ready_count ?? 0;
 
