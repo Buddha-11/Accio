@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../common/errors.js';
 import { validate } from '../../common/validate.js';
+import { supportRateLimiter } from '../../common/rate-limit.js';
 import { authenticate } from '../auth/auth.middleware.js';
 import { askSupport } from './support.service.js';
 
@@ -15,6 +16,7 @@ const supportAskSchema = z.object({
 router.post(
   '/ask',
   authenticate(),
+  supportRateLimiter,
   validate({ body: supportAskSchema }),
   asyncHandler(async (req, res) => {
     const result = await askSupport({

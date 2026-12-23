@@ -23,6 +23,12 @@ const envSchema = z.object({
   OFFER_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(30),
   RIDER_OFFLINE_SECONDS: z.coerce.number().int().positive().default(60),
 
+  RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_WRITE_MAX: z.coerce.number().int().positive().default(120),
+  RATE_LIMIT_PING_MAX: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_SUPPORT_MAX: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_AUTH_MAX: z.coerce.number().int().positive().default(60),
+
   GEMINI_API_KEY: z.string().optional().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.0-flash'),
 });

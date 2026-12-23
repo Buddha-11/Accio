@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../common/errors.js';
 import { validate } from '../../common/validate.js';
+import { authRateLimiter } from '../../common/rate-limit.js';
 import { authenticate } from './auth.middleware.js';
 import { loginUser, registerUser } from './auth.service.js';
 
@@ -25,6 +26,7 @@ const loginSchema = z.object({
 
 router.post(
   '/register',
+  authRateLimiter,
   validate({ body: registerSchema }),
   asyncHandler(async (req, res) => {
     const result = await registerUser(req.body);
@@ -34,6 +36,7 @@ router.post(
 
 router.post(
   '/login',
+  authRateLimiter,
   validate({ body: loginSchema }),
   asyncHandler(async (req, res) => {
     const result = await loginUser(req.body);

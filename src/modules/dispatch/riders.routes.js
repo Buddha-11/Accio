@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, AppError } from '../../common/errors.js';
 import { validate } from '../../common/validate.js';
+import { pingRateLimiter, writeRateLimiter } from '../../common/rate-limit.js';
 import { authenticate, requireRole } from '../auth/auth.middleware.js';
 import { recordRiderLocation } from '../locations/locations.service.js';
 import { acceptRiderOffer, listRiderPendingOffers } from './dispatch.service.js';
@@ -33,6 +34,7 @@ function ensureSelfOrAdmin(req, _res, next) {
 router.post(
   '/:id/location',
   authenticate(),
+  pingRateLimiter,
   requireRole('rider', 'admin'),
   validate({ params: riderIdParamsSchema, body: locationBodySchema }),
   ensureSelfOrAdmin,
@@ -62,6 +64,7 @@ router.get(
 router.post(
   '/:id/offers/:offerId/accept',
   authenticate(),
+  writeRateLimiter,
   requireRole('rider', 'admin'),
   validate({ params: acceptOfferParamsSchema }),
   ensureSelfOrAdmin,

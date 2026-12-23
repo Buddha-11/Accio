@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler } from '../../common/errors.js';
 import { validate } from '../../common/validate.js';
+import { writeRateLimiter } from '../../common/rate-limit.js';
 import { authenticate, requireRole } from '../auth/auth.middleware.js';
 import { createOrder, getOrderById, transitionOrderStatus } from './orders.service.js';
 
@@ -44,6 +45,7 @@ const updateStatusSchema = z.object({
 router.post(
   '/',
   authenticate(),
+  writeRateLimiter,
   requireRole('customer', 'admin'),
   validate({ body: createOrderSchema }),
   asyncHandler(async (req, res) => {
@@ -70,6 +72,7 @@ router.get(
 router.post(
   '/:id/status',
   authenticate(),
+  writeRateLimiter,
   validate({ params: orderIdParamsSchema, body: updateStatusSchema }),
   asyncHandler(async (req, res) => {
     const order = await transitionOrderStatus({
