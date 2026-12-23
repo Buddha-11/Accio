@@ -12,12 +12,13 @@ export const dispatchQueue = new Queue(DISPATCH_QUEUE_NAME, {
   },
 });
 
-export async function enqueueOrderDispatch(orderId, { delayMs = 0, attempt = 1 } = {}) {
+export async function enqueueOrderDispatch(orderId, { delayMs = 0, attempt = 1, priority = 5 } = {}) {
   await dispatchQueue.add(
     'dispatch-order',
     { orderId, attempt },
     {
       delay: delayMs,
+      priority,
       jobId: `dispatch-order-${orderId}-a${attempt}-${Date.now()}`,
     }
   );

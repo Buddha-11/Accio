@@ -15,6 +15,7 @@ import { evalRoutes } from './modules/eval/eval.routes.js';
 import { paymentRoutes } from './modules/payments/payments.routes.js';
 import { orderRoutes } from './modules/orders/orders.routes.js';
 import { riderRoutes } from './modules/dispatch/riders.routes.js';
+import { dispatchRoutes } from './modules/dispatch/dispatch.routes.js';
 import { realtimeRoutes } from './modules/realtime/realtime.routes.js';
 import { supportRoutes } from './modules/support/support.routes.js';
 import { registerDispatchOrderHook } from './modules/orders/orders.service.js';
@@ -66,6 +67,7 @@ export function createApp() {
   app.use('/api/orders', realtimeRoutes);
   app.use('/api/orders', orderRoutes);
   app.use('/api/riders', riderRoutes);
+  app.use('/api/dispatch', dispatchRoutes);
   app.use('/api/support', supportRoutes);
   app.use('/api/eval', evalRoutes);
 

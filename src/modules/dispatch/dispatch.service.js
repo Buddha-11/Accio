@@ -12,6 +12,7 @@ import {
   enqueueOfferTimeout,
   enqueueOrderDispatch,
 } from './dispatch.queue.js';
+import { evaluateSurge } from './surge.service.js';
 
 const SEARCH_RADII_KM = [3, 6, 12, 25, 50];
 const MAX_DISPATCH_ATTEMPTS = 60;
@@ -64,9 +65,24 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
   );
   const triedRiderIds = new Set(priorOffersRes.rows.map((r) => r.rider_id));
 
-  const searchRadii = options.searchRadii || SEARCH_RADII_KM;
-  const maxDetourKm = options.maxDetourKm ?? 2.5;
+  // Surge-aware dispatch tuning: widen initial search radius, relax batch detour, boost retry priority
+  const surge = await evaluateSurge({
+    lat: order.restaurant_lat,
+    lng: order.restaurant_lng,
+  });
+
+  const searchRadii =
+    options.searchRadii ||
+    SEARCH_RADII_KM.filter((r) => r >= surge.adjustments.initial_radius_km);
+  const maxDetourKm = options.maxDetourKm ?? surge.adjustments.batch_detour_km;
   const maxPickupKm = options.maxPickupKm ?? 1.5;
+  const waitSeconds = order.ready_at
+    ? (Date.now() - new Date(order.ready_at).getTime()) / 1000
+    : 0;
+  const retryPriority =
+    options.retryPriority ??
+    (surge.adjustments.priority_boost && waitSeconds >= 20 ? 1 : surge.adjustments.priority_boost ? 3 : 5);
+  const surgeLevel = options.surgeLevel || surge.surge_level;
 
   let bestCandidate = null;
 
@@ -179,7 +195,7 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
       await enqueueOrderDispatch(orderId, {
         delayMs: RETRY_DELAY_MS,
         attempt: attempt + 1,
-        priority: options.retryPriority,
+        priority: retryPriority,
       });
     } else {
       logger.warn({ orderId, attempt }, 'Dispatch exhausted max retry attempts');
@@ -189,7 +205,7 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
 
   const offerMetadata = {
     ...bestCandidate.metadata,
-    ...(options.surgeLevel ? { surge_level: options.surgeLevel } : {}),
+    surge_level: surgeLevel,
   };
 
   // Create PENDING offer protected by partial unique index uq_dispatch_offers_one_pending_per_order
