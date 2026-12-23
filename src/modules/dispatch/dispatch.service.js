@@ -2,9 +2,9 @@ import { query, withTx } from '../../config/db.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../common/errors.js';
-import { calculateEtaMinutes } from '../../common/geo.js';
+import { calculateEtaMinutes, evaluateBatchRoute } from '../../common/geo.js';
 import { findNearestOnlineRiders, getRiderOnlineState } from '../locations/locations.service.js';
-import { setRiderActiveOrder } from '../locations/rider-cache.js';
+import { getRiderActiveOrders, setRiderActiveOrder } from '../locations/rider-cache.js';
 import { publishOrderEvent } from '../realtime/realtime.bus.js';
 import { formatOrder } from '../orders/orders.service.js';
 import {
@@ -22,9 +22,10 @@ const RETRY_DELAY_MS = 5000;
  * Finds the nearest online rider with available capacity and creates a single
  * PENDING offer with a 30-second expiry.
  */
-export async function processOrderDispatch(orderId, attempt = 1) {
+export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
   const orderRes = await query(
-    `SELECT o.id, o.status, o.assigned_rider_id, r.lat AS restaurant_lat, r.lng AS restaurant_lng
+    `SELECT o.id, o.status, o.assigned_rider_id, o.delivery_lat, o.delivery_lng, o.ready_at,
+            r.lat AS restaurant_lat, r.lng AS restaurant_lng
      FROM orders o
      JOIN restaurants r ON r.id = o.restaurant_id
      WHERE o.id = $1`,
@@ -63,9 +64,13 @@ export async function processOrderDispatch(orderId, attempt = 1) {
   );
   const triedRiderIds = new Set(priorOffersRes.rows.map((r) => r.rider_id));
 
-  let selectedRiderId = null;
+  const searchRadii = options.searchRadii || SEARCH_RADII_KM;
+  const maxDetourKm = options.maxDetourKm ?? 2.5;
+  const maxPickupKm = options.maxPickupKm ?? 1.5;
 
-  for (const radiusKm of SEARCH_RADII_KM) {
+  let bestCandidate = null;
+
+  for (const radiusKm of searchRadii) {
     const nearby = await findNearestOnlineRiders({
       lat: order.restaurant_lat,
       lng: order.restaurant_lng,
@@ -73,63 +78,149 @@ export async function processOrderDispatch(orderId, attempt = 1) {
       limit: 50,
     });
 
-    const untriedIds = nearby
-      .map((r) => r.riderId)
-      .filter((id) => !triedRiderIds.has(id));
+    const untried = nearby.filter((r) => !triedRiderIds.has(r.riderId));
+    if (untried.length === 0) continue;
 
-    if (untriedIds.length === 0) continue;
+    const untriedIds = untried.map((r) => r.riderId);
 
-    // Filter to riders with free capacity in PostgreSQL, preserving nearest-first order
+    // Filter to riders with free capacity in PostgreSQL
     const capRes = await query(
-      `SELECT id
+      `SELECT id, capacity, active_order_count
        FROM riders
        WHERE id = ANY($1::uuid[])
          AND active_order_count < capacity`,
       [untriedIds]
     );
-    const eligibleSet = new Set(capRes.rows.map((r) => r.id));
+    const riderCapMap = new Map(capRes.rows.map((r) => [r.id, r]));
 
-    for (const candidateId of untriedIds) {
-      if (eligibleSet.has(candidateId)) {
-        selectedRiderId = candidateId;
-        break;
+    const scoredCandidates = [];
+    for (const candidate of untried) {
+      const capRow = riderCapMap.get(candidate.riderId);
+      if (!capRow) continue;
+
+      if (capRow.active_order_count === 0) {
+        scoredCandidates.push({
+          riderId: candidate.riderId,
+          score: candidate.distanceKm,
+          metadata: {
+            is_batched: false,
+            distance_km: Number(candidate.distanceKm.toFixed(2)),
+          },
+        });
+      } else if (capRow.active_order_count === 1 && capRow.capacity >= 2) {
+        const activeOrders = await getRiderActiveOrders(candidate.riderId);
+        const existingOrder = activeOrders[0];
+        const riderPos = candidate.location || {
+          lat: order.restaurant_lat,
+          lng: order.restaurant_lng,
+        };
+
+        if (existingOrder) {
+          const batchEval = evaluateBatchRoute({
+            riderPos,
+            existingOrder,
+            newOrder: order,
+            maxPickupKm,
+            maxDetourKm,
+          });
+
+          if (batchEval.eligible) {
+            // Route-aligned 2-order batching bonus: prefer matching active rider over farther idle riders
+            scoredCandidates.push({
+              riderId: candidate.riderId,
+              score: candidate.distanceKm - 2.0 + batchEval.detourKm * 0.25,
+              metadata: {
+                is_batched: true,
+                batch_detour_km: batchEval.detourKm,
+                batch_cosine: batchEval.cosineSimilarity,
+                pickup_proximity_km: batchEval.pickupProximityKm,
+                batched_with_order_id: existingOrder.order_id,
+              },
+            });
+            continue;
+          }
+        }
+
+        // Active rider without route match: still usable if no closer idle rider exists
+        scoredCandidates.push({
+          riderId: candidate.riderId,
+          score: candidate.distanceKm + 2.0,
+          metadata: {
+            is_batched: true,
+            batch_route_aligned: false,
+            distance_km: Number(candidate.distanceKm.toFixed(2)),
+          },
+        });
+      } else {
+        scoredCandidates.push({
+          riderId: candidate.riderId,
+          score: candidate.distanceKm + 2.5,
+          metadata: {
+            is_batched: true,
+            distance_km: Number(candidate.distanceKm.toFixed(2)),
+          },
+        });
       }
     }
 
-    if (selectedRiderId) break;
+    if (scoredCandidates.length > 0) {
+      scoredCandidates.sort((a, b) => a.score - b.score);
+      bestCandidate = scoredCandidates[0];
+      break;
+    }
   }
 
-  if (!selectedRiderId) {
+  if (!bestCandidate) {
     if (attempt < MAX_DISPATCH_ATTEMPTS) {
       logger.info(
         { orderId, attempt },
         'No eligible online riders found; scheduling dispatch retry'
       );
-      await enqueueOrderDispatch(orderId, { delayMs: RETRY_DELAY_MS, attempt: attempt + 1 });
+      await enqueueOrderDispatch(orderId, {
+        delayMs: RETRY_DELAY_MS,
+        attempt: attempt + 1,
+        priority: options.retryPriority,
+      });
     } else {
       logger.warn({ orderId, attempt }, 'Dispatch exhausted max retry attempts');
     }
     return { offered: false, reason: 'no_eligible_riders' };
   }
 
+  const offerMetadata = {
+    ...bestCandidate.metadata,
+    ...(options.surgeLevel ? { surge_level: options.surgeLevel } : {}),
+  };
+
   // Create PENDING offer protected by partial unique index uq_dispatch_offers_one_pending_per_order
   try {
     const offerRes = await query(
-      `INSERT INTO dispatch_offers (order_id, rider_id, status, expires_at)
-       VALUES ($1, $2, 'PENDING', NOW() + ($3 || ' seconds')::interval)
+      `INSERT INTO dispatch_offers (order_id, rider_id, status, expires_at, metadata)
+       VALUES ($1, $2, 'PENDING', NOW() + ($3 || ' seconds')::interval, $4::jsonb)
        RETURNING id, order_id, rider_id, expires_at`,
-      [orderId, selectedRiderId, String(env.OFFER_TIMEOUT_SECONDS)]
+      [orderId, bestCandidate.riderId, String(env.OFFER_TIMEOUT_SECONDS), JSON.stringify(offerMetadata)]
     );
     const offer = offerRes.rows[0];
 
     await enqueueOfferTimeout(offer.id, orderId);
 
     logger.info(
-      { orderId, offerId: offer.id, riderId: selectedRiderId, expiresAt: offer.expires_at },
+      {
+        orderId,
+        offerId: offer.id,
+        riderId: bestCandidate.riderId,
+        isBatched: offerMetadata.is_batched,
+        expiresAt: offer.expires_at,
+      },
       'Created dispatch offer for rider'
     );
 
-    return { offered: true, offerId: offer.id, riderId: selectedRiderId };
+    return {
+      offered: true,
+      offerId: offer.id,
+      riderId: bestCandidate.riderId,
+      isBatched: Boolean(offerMetadata.is_batched),
+    };
   } catch (err) {
     // 23505 = unique_violation on partial index (another worker beat us to offering/accepting)
     if (err.code === '23505') {
@@ -230,7 +321,7 @@ export async function acceptRiderOffer({ riderId, offerId }) {
 
     // Lock 3: Offer row (with DB-clock expiration check)
     const offerRes = await client.query(
-      `SELECT id, status, expires_at, (expires_at <= NOW()) AS is_expired
+      `SELECT id, status, expires_at, metadata, (expires_at <= NOW()) AS is_expired
        FROM dispatch_offers
        WHERE id = $1
        FOR UPDATE`,
@@ -286,10 +377,20 @@ export async function acceptRiderOffer({ riderId, offerId }) {
       [riderId]
     );
 
+    const eventMeta = {
+      event: 'rider_assigned',
+      offer_id: offerId,
+      ...(offer.metadata?.is_batched !== undefined ? { is_batched: offer.metadata.is_batched } : {}),
+      ...(offer.metadata?.batch_detour_km !== undefined
+        ? { batch_detour_km: offer.metadata.batch_detour_km }
+        : {}),
+      ...(offer.metadata?.surge_level ? { surge_level: offer.metadata.surge_level } : {}),
+    };
+
     await client.query(
       `INSERT INTO order_events (order_id, from_status, to_status, actor_id, actor_role, metadata)
        VALUES ($1, 'READY', 'READY', $2, 'rider', $3::jsonb)`,
-      [order.id, riderId, JSON.stringify({ event: 'rider_assigned', offer_id: offerId })]
+      [order.id, riderId, JSON.stringify(eventMeta)]
     );
 
     return {

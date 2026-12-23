@@ -19,6 +19,84 @@ export function haversineKm(lat1, lng1, lat2, lng2) {
 }
 
 /**
+ * Computes cosine similarity [-1, 1] between two route vectors originating from `origin`.
+ */
+export function routeCosineSimilarity(origin, destA, destB) {
+  const cosLat = Math.cos(toRad(origin.lat));
+  const ax = (destA.lng - origin.lng) * cosLat;
+  const ay = destA.lat - origin.lat;
+  const bx = (destB.lng - origin.lng) * cosLat;
+  const by = destB.lat - origin.lat;
+
+  const magA = Math.hypot(ax, ay);
+  const magB = Math.hypot(bx, by);
+  if (magA < 1e-7 || magB < 1e-7) return 1;
+  return (ax * bx + ay * by) / (magA * magB);
+}
+
+/**
+ * Evaluates whether a second READY order can be cleanly batched onto a rider
+ * who already has 1 active order.
+ */
+export function evaluateBatchRoute({
+  riderPos,
+  existingOrder,
+  newOrder,
+  maxPickupKm = 1.5,
+  maxDetourKm = 2.5,
+  minCosine = 0.5,
+}) {
+  const pickupBetweenRestaurantsKm = haversineKm(
+    existingOrder.restaurant_lat,
+    existingOrder.restaurant_lng,
+    newOrder.restaurant_lat,
+    newOrder.restaurant_lng
+  );
+  const riderToNewPickupKm = haversineKm(
+    riderPos.lat,
+    riderPos.lng,
+    newOrder.restaurant_lat,
+    newOrder.restaurant_lng
+  );
+  const pickupProximityKm = Math.min(pickupBetweenRestaurantsKm, riderToNewPickupKm);
+
+  const directExistingKm = haversineKm(
+    riderPos.lat,
+    riderPos.lng,
+    existingOrder.delivery_lat,
+    existingOrder.delivery_lng
+  );
+  const viaNewPickupToExistingKm =
+    riderToNewPickupKm +
+    haversineKm(
+      newOrder.restaurant_lat,
+      newOrder.restaurant_lng,
+      existingOrder.delivery_lat,
+      existingOrder.delivery_lng
+    );
+  const detourKm = Number(Math.max(0, viaNewPickupToExistingKm - directExistingKm).toFixed(2));
+
+  const cosineSimilarity = Number(
+    routeCosineSimilarity(
+      { lat: newOrder.restaurant_lat, lng: newOrder.restaurant_lng },
+      { lat: existingOrder.delivery_lat, lng: existingOrder.delivery_lng },
+      { lat: newOrder.delivery_lat, lng: newOrder.delivery_lng }
+    ).toFixed(3)
+  );
+
+  const eligible =
+    pickupProximityKm <= maxPickupKm &&
+    (cosineSimilarity >= minCosine || detourKm <= maxDetourKm);
+
+  return {
+    eligible,
+    pickupProximityKm: Number(pickupProximityKm.toFixed(2)),
+    detourKm,
+    cosineSimilarity,
+  };
+}
+
+/**
  * Computes a sensible ETA in minutes based on current order status and rider location.
  */
 export function calculateEtaMinutes({
