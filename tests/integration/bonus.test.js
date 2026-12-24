@@ -241,6 +241,18 @@ describe('Tomato Backend — Phase 6 Bonus Features', () => {
     const rLat = restRow.rows[0].lat;
     const rLng = restRow.rows[0].lng;
 
+    // Clear any leftover READY test orders in this isolated test cell from previous runs
+    await query(
+      `UPDATE orders o
+       SET status = 'CANCELLED', cancelled_at = NOW()
+       FROM restaurants r
+       WHERE o.restaurant_id = r.id
+         AND o.status = 'READY'
+         AND r.lat BETWEEN $1 AND $2
+         AND r.lng BETWEEN $3 AND $4`,
+      [rLat - 0.1, rLat + 0.1, rLng - 0.1, rLng + 0.1]
+    );
+
     // Baseline surge should be NORMAL
     const beforeRes = await request(app).get(`/api/dispatch/surge?lat=${rLat}&lng=${rLng}`);
     expect(beforeRes.status).toBe(200);
