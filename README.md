@@ -59,6 +59,7 @@ Interactive OpenAPI 3.0 docs are served at **`http://localhost:3000/docs`** (raw
 | `GET /api/riders/:id/offers` | `rider` (self), `admin` | List active pending offers (`{ offers: [{ offer_id, order_id }] }`) |
 | `POST /api/riders/:id/offers/:offerId/accept` | `rider` (self), `admin` | Concurrency-safe atomic offer acceptance |
 | `POST /api/payments/webhook` | `X-Signature` HMAC | Raw-body HMAC-SHA256 verification, replay window, idempotent dedup; unlocks `ACCEPTED` |
+| `GET /api/dispatch/surge` | Public | Real-time geo-cell surge level (`NORMAL`/`ELEVATED`/`HIGH`), demand/supply ratio & tuning |
 | `POST /api/support/ask` | Authenticated | Tool-grounded order Q&A + ops delay classification |
 | `POST /api/eval/actors` | `ENABLE_EVAL_HOOKS=true` | Bulk-seed riders, restaurants, customers with JWTs |
 
@@ -117,3 +118,12 @@ At completion, the simulator queries PostgreSQL directly and verifies **0 double
 - `POST /api/riders/:id/location` is **100% Redis-only** (zero PostgreSQL reads or writes).
 - Active assigned order coordinates per rider are cached in Redis (`rider:active_orders:<riderId>`) on assignment/pickup/delivery/cancellation.
 - Each 5-second ping executes two pipelined Redis operations: updating `riders:geo` (`GEOADD`), refreshing `rider:online:<id>` (`SET ... EX 60` for O(1) offline detection), updating `riders:last_seen` (pruned every 10s), and publishing live coordinates + dynamic ETA to `order:track:<orderId>` via Redis Pub/Sub only for active orders.
+
+---
+
+## Bonus Features
+
+1. **Redis Sliding-Window Rate Limiting** ([rate-limit.js](src/common/rate-limit.js)): Atomic Lua sliding-window limiter returning `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `429 RATE_LIMITED`. Keyed by authenticated `user.id` (falling back to IP only on `/api/auth/*`), with `/health`, `/docs`, `/api/eval/*`, and `/api/payments/webhook` exempt.
+2. **Route-Aware 2-Order Batching** ([geo.js](src/common/geo.js), [dispatch.service.js](src/modules/dispatch/dispatch.service.js)): Riders with `active_order_count === 1` and `capacity >= 2` receive a ranking bonus when a second `READY` order has nearby pickup (≤ 1.5 km) and aligned drop-off route (cosine similarity ≥ 0.5 or detour ≤ 2.5 km), with `is_batched` and `batch_detour_km` recorded in offer/event metadata.
+3. **Surge-Aware Dispatch** ([surge.service.js](src/modules/dispatch/surge.service.js), `GET /api/dispatch/surge?lat=...&lng=...`): Compares unassigned `READY` orders against available online rider capacity slots per ~5.5 km geo cell (`NORMAL` / `ELEVATED` / `HIGH`). Under surge, dispatch widens initial `GEOSEARCH` radius (up to 12 km), boosts BullMQ retry priority for waiting orders, and relaxes batching detour tolerance (up to 3.5 km).
+

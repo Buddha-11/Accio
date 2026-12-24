@@ -40,6 +40,8 @@ function signWebhook(rawBody) {
   return `t=${ts},v1=${sig}`;
 }
 
+let unexpected429Count = 0;
+
 async function api(baseUrl, method, path, { token, headers = {}, body } = {}) {
   const res = await fetch(`${baseUrl}${path}`, {
     method,
@@ -50,6 +52,7 @@ async function api(baseUrl, method, path, { token, headers = {}, body } = {}) {
     },
     body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined,
   });
+  if (res.status === 429) unexpected429Count++;
   const text = await res.text();
   let json = null;
   try {
@@ -323,6 +326,7 @@ async function main() {
       max_concurrent_orders_per_rider: maxObservedActive,
       double_assignments: doubleAssignments,
       capacity_overflows: capacityOverflows,
+      unexpected_429s: unexpected429Count,
       dispatch_latency_ms: {
         p50: Math.round(percentile(latencies, 50)),
         p95: Math.round(percentile(latencies, 95)),
@@ -332,11 +336,18 @@ async function main() {
     console.log('\n=== TOMATO SIMULATOR SUMMARY ===');
     console.log(JSON.stringify(summary, null, 2));
 
-    if (doubleAssignments > 0 || capacityOverflows > 0 || maxObservedActive > CONFIG.capacity) {
+    if (
+      doubleAssignments > 0 ||
+      capacityOverflows > 0 ||
+      maxObservedActive > CONFIG.capacity ||
+      unexpected429Count > 0
+    ) {
       console.error('SIMULATOR INVARIANT VIOLATION DETECTED!');
       process.exitCode = 1;
     } else {
-      console.log('ALL SIMULATOR INVARIANTS PASSED (0 double assignments, 0 capacity overflows).');
+      console.log(
+        'ALL SIMULATOR INVARIANTS PASSED (0 double assignments, 0 capacity overflows, 0 unexpected 429s).'
+      );
     }
   } finally {
     if (server) {

@@ -302,6 +302,43 @@ paths:
           description: Webhook processed (or duplicate safely ignored)
         '401':
           description: Invalid signature or expired timestamp
+  /api/dispatch/surge:
+    get:
+      summary: Inspect real-time geo-cell surge level, demand/supply ratio, and dispatch adjustments
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number }
+        - name: lng
+          in: query
+          required: true
+          schema: { type: number }
+        - name: radius_km
+          in: query
+          required: false
+          schema: { type: number, default: 5 }
+      responses:
+        '200':
+          description: Current surge snapshot for the geo cell
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cell: { type: string }
+                  surge_level: { type: string, enum: [NORMAL, ELEVATED, HIGH] }
+                  surge_multiplier: { type: number }
+                  demand_ready_orders: { type: integer }
+                  supply_free_slots: { type: integer }
+                  online_riders_nearby: { type: integer }
+                  demand_supply_ratio: { type: number }
+                  adjustments:
+                    type: object
+                    properties:
+                      initial_radius_km: { type: number }
+                      batch_detour_km: { type: number }
+                      priority_boost: { type: boolean }
   /api/support/ask:
     post:
       summary: Grounded AI order support & ops delay classification
