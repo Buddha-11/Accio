@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { asyncHandler, AppError } from '../../common/errors.js';
 import { validate } from '../../common/validate.js';
-import { pingRateLimiter, writeRateLimiter } from '../../common/rate-limit.js';
+import { offerAcceptRateLimiter, pingRateLimiter } from '../../common/rate-limit.js';
 import { authenticate, requireRole } from '../auth/auth.middleware.js';
 import { recordRiderLocation } from '../locations/locations.service.js';
 import { acceptRiderOffer, listRiderPendingOffers } from './dispatch.service.js';
@@ -64,7 +64,7 @@ router.get(
 router.post(
   '/:id/offers/:offerId/accept',
   authenticate(),
-  writeRateLimiter,
+  offerAcceptRateLimiter,
   requireRole('rider', 'admin'),
   validate({ params: acceptOfferParamsSchema }),
   ensureSelfOrAdmin,

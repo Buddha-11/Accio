@@ -100,18 +100,30 @@ export function createRateLimiter({
   };
 }
 
-export const writeRateLimiter = createRateLimiter({
-  bucket: 'write',
+export const ordersCreateRateLimiter = createRateLimiter({
+  bucket: 'orders:create',
   max: () => env.RATE_LIMIT_WRITE_MAX,
 });
 
+export const orderStatusRateLimiter = createRateLimiter({
+  bucket: 'orders:status',
+  max: () => env.RATE_LIMIT_WRITE_MAX,
+});
+
+export const offerAcceptRateLimiter = createRateLimiter({
+  bucket: 'offers:accept',
+  max: () => env.RATE_LIMIT_WRITE_MAX,
+});
+
+export const writeRateLimiter = ordersCreateRateLimiter;
+
 export const pingRateLimiter = createRateLimiter({
-  bucket: 'ping',
+  bucket: 'riders:ping',
   max: () => env.RATE_LIMIT_PING_MAX,
 });
 
 export const supportRateLimiter = createRateLimiter({
-  bucket: 'support',
+  bucket: 'support:ask',
   max: () => env.RATE_LIMIT_SUPPORT_MAX,
 });
 
