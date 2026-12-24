@@ -99,12 +99,19 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
 
     const untriedIds = untried.map((r) => r.riderId);
 
-    // Filter to riders with free capacity in PostgreSQL
+    // Filter to riders with free capacity in PostgreSQL and count their in-flight PENDING offers
     const capRes = await query(
-      `SELECT id, capacity, active_order_count
-       FROM riders
-       WHERE id = ANY($1::uuid[])
-         AND active_order_count < capacity`,
+      `SELECT r.id, r.capacity, r.active_order_count,
+              COALESCE(p.pending_count, 0)::int AS pending_count
+       FROM riders r
+       LEFT JOIN (
+         SELECT rider_id, COUNT(*)::int AS pending_count
+         FROM dispatch_offers
+         WHERE status = 'PENDING' AND expires_at > NOW()
+         GROUP BY rider_id
+       ) p ON p.rider_id = r.id
+       WHERE r.id = ANY($1::uuid[])
+         AND r.active_order_count < r.capacity`,
       [untriedIds]
     );
     const riderCapMap = new Map(capRes.rows.map((r) => [r.id, r]));
@@ -114,10 +121,17 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
       const capRow = riderCapMap.get(candidate.riderId);
       if (!capRow) continue;
 
+      // Strongly penalize riders whose active + in-flight pending offers already fill capacity
+      // so orders fan out evenly across free riders instead of piling onto one rider
+      const pendingPenalty =
+        capRow.active_order_count + capRow.pending_count >= capRow.capacity
+          ? 100 + capRow.pending_count * 10
+          : capRow.pending_count * 3;
+
       if (capRow.active_order_count === 0) {
         scoredCandidates.push({
           riderId: candidate.riderId,
-          score: candidate.distanceKm,
+          score: candidate.distanceKm + pendingPenalty,
           metadata: {
             is_batched: false,
             distance_km: Number(candidate.distanceKm.toFixed(2)),
@@ -144,7 +158,7 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
             // Route-aligned 2-order batching bonus: prefer matching active rider over farther idle riders
             scoredCandidates.push({
               riderId: candidate.riderId,
-              score: candidate.distanceKm - 2.0 + batchEval.detourKm * 0.25,
+              score: candidate.distanceKm - 2.0 + batchEval.detourKm * 0.25 + pendingPenalty,
               metadata: {
                 is_batched: true,
                 batch_detour_km: batchEval.detourKm,
@@ -160,7 +174,7 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
         // Active rider without route match: still usable if no closer idle rider exists
         scoredCandidates.push({
           riderId: candidate.riderId,
-          score: candidate.distanceKm + 2.0,
+          score: candidate.distanceKm + 2.0 + pendingPenalty,
           metadata: {
             is_batched: true,
             batch_route_aligned: false,
@@ -170,7 +184,7 @@ export async function processOrderDispatch(orderId, attempt = 1, options = {}) {
       } else {
         scoredCandidates.push({
           riderId: candidate.riderId,
-          score: candidate.distanceKm + 2.5,
+          score: candidate.distanceKm + 2.5 + pendingPenalty,
           metadata: {
             is_batched: true,
             distance_km: Number(candidate.distanceKm.toFixed(2)),
