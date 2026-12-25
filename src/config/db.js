@@ -4,8 +4,11 @@ import { logger } from './logger.js';
 
 const { Pool } = pg;
 
+const useSsl = env.DB_SSL && !env.DATABASE_URL.includes('sslmode=');
+
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
+  ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
   max: 25,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,

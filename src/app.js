@@ -38,6 +38,18 @@ export function createApp() {
     })
   );
 
+  // Root landing route (exempt from auth and rate limiting)
+  app.get('/', (_req, res) => {
+    res.status(200).json({
+      service: 'Tomato Backend API',
+      status: 'ok',
+      docs: '/docs',
+      openapi: '/docs/openapi.json',
+      health: '/health',
+      surge: '/api/dispatch/surge',
+    });
+  });
+
   // Healthcheck
   app.get('/health', async (_req, res) => {
     try {

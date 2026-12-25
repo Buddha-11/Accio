@@ -7,6 +7,10 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
   DATABASE_URL: z.string().min(1).default('postgres://tomato:tomato@localhost:5432/tomato'),
+  DB_SSL: z
+    .string()
+    .default('false')
+    .transform((v) => v === 'true' || v === '1'),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
 
   JWT_SECRET: z.string().min(8).default('tomato_dev_jwt_secret_change_in_prod'),
