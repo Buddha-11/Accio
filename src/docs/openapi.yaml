@@ -6,6 +6,10 @@ info:
     Real-time food delivery dispatch, rider location ingestion, live SSE tracking,
     HMAC-verified payment webhooks, and grounded AI support backend.
 servers:
+  - url: /
+    description: Current server
+  - url: https://tomato-api-arpit.malaysiawest.cloudapp.azure.com
+    description: Live Azure production server
   - url: http://localhost:3000
     description: Local development server
 components:
