@@ -15,8 +15,8 @@ async function start() {
   const prunerTimer = startOfflineRiderPruner(10_000);
 
   const app = createApp();
-  const server = app.listen(env.PORT, () => {
-    logger.info({ port: env.PORT, env: env.NODE_ENV }, 'Tomato backend listening');
+  const server = app.listen(env.PORT, '0.0.0.0', () => {
+    logger.info({ host: '0.0.0.0', port: env.PORT, env: env.NODE_ENV }, 'Tomato backend listening');
   });
 
   async function shutdown(signal) {
