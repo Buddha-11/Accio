@@ -152,11 +152,15 @@ async function generateLlmGroundedAnswer({ orderId, question }) {
       break;
     }
 
-    // Append model's tool call turn
-    contents.push({
-      role: 'model',
-      parts: functionCalls.map((fc) => ({ functionCall: fc })),
-    });
+    // Append model's tool call turn (preserve raw candidate content including thoughtSignature for Gemini 3+)
+    if (response.candidates?.[0]?.content) {
+      contents.push(response.candidates[0].content);
+    } else {
+      contents.push({
+        role: 'model',
+        parts: functionCalls.map((fc) => ({ functionCall: fc })),
+      });
+    }
 
     // Execute tools against real DB/Redis (always pinned to the authorized orderId)
     const responseParts = [];
@@ -165,6 +169,7 @@ async function generateLlmGroundedAnswer({ orderId, question }) {
       const toolResult = await executeTool(fc.name, orderId);
       responseParts.push({
         functionResponse: {
+          ...(fc.id ? { id: fc.id } : {}),
           name: fc.name,
           response: { result: toolResult },
         },
@@ -175,6 +180,32 @@ async function generateLlmGroundedAnswer({ orderId, question }) {
   }
 
   return null;
+}
+
+const LLM_TIMEOUT_MS = 8_000;
+const LLM_COOLDOWN_MS = 60_000;
+let llmCooldownUntil = 0;
+
+function isRateLimitOrUnavailable(err) {
+  const status = Number(err?.status ?? err?.code);
+  const msg = String(err?.message || '');
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE')
+  );
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`LLM support call timed out after ${ms}ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 export async function askSupport({ orderId, question, user }) {
@@ -206,9 +237,12 @@ export async function askSupport({ orderId, question, user }) {
     'getRiderLocationAndEta',
   ];
 
-  if (env.GEMINI_API_KEY) {
+  if (env.GEMINI_API_KEY && Date.now() >= llmCooldownUntil) {
     try {
-      const llmResult = await generateLlmGroundedAnswer({ orderId, question });
+      const llmResult = await withTimeout(
+        generateLlmGroundedAnswer({ orderId, question }),
+        LLM_TIMEOUT_MS
+      );
       if (llmResult?.answer) {
         answer = llmResult.answer;
         if (llmResult.toolsUsed.length > 0) {
@@ -216,7 +250,15 @@ export async function askSupport({ orderId, question, user }) {
         }
       }
     } catch (err) {
-      logger.warn({ err, orderId }, 'LLM support call failed; falling back to deterministic grounded answer');
+      if (isRateLimitOrUnavailable(err)) {
+        llmCooldownUntil = Date.now() + LLM_COOLDOWN_MS;
+        logger.warn(
+          { err, orderId, cooldownMs: LLM_COOLDOWN_MS },
+          'Gemini rate-limited/unavailable; cooling down and falling back to deterministic grounded answer'
+        );
+      } else {
+        logger.warn({ err, orderId }, 'LLM support call failed; falling back to deterministic grounded answer');
+      }
     }
   }
 
